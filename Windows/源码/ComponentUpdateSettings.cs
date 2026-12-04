@@ -15,7 +15,7 @@ namespace TubeGet
         private CheckBox ConfigureComponentUpdates(PreferenceCard card, Func<string> proxy)
         {
             var automatic = card.Check("启动时自动更新组件", options.AutoUpdateComponents);
-            card.Row(ComponentUpdateLabel("从 GitHub 获取稳定版，更新完成后供新任务使用。", Material.Muted), 33);
+            card.Row(ComponentUpdateLabel("从 GitHub 更新组件。视频号组件更新后，退出并重新打开该组件即可使用新版。", Material.Muted), 40);
 
             var labels = new Dictionary<string, Label>();
             foreach (var component in ComponentUpdater.Components)
@@ -34,6 +34,13 @@ namespace TubeGet
 
             var actions = new Panel { Padding = new Padding(0, 10, 0, 0), BackColor = Material.Card };
             var check = ButtonOf("检查并更新", 138, () => StartComponentUpdate(proxy()), null, "download", ButtonStyle.Filled);
+            var manage = ButtonOf("视频号组件设置", 144, () =>
+            {
+                try { ResDownloader.OpenBundledWindow(); }
+                catch (Exception ex) { MessageBox.Show(card.View.FindForm(), ex.Message, "无法打开视频号组件设置"); }
+            }, "打开视频号服务的首次设置和维护窗口", "settings", ButtonStyle.Outlined);
+            manage.Dock = DockStyle.Right;
+            actions.Controls.Add(manage);
             check.Dock = DockStyle.Left;
             actions.Controls.Add(check);
             card.Row(actions, 46);
@@ -46,7 +53,7 @@ namespace TubeGet
                 {
                     string state;
                     if (!componentUpdateStatus.TryGetValue(component.Key, out state))
-                        state = Engine.ComponentUpdates.InstalledVersion(component) + " · 当前版本";
+                        state = Engine.ComponentUpdates.InstalledDisplayVersion(component) + " · 当前版本";
                     labels[component.Key].Text = state;
                 }
             };

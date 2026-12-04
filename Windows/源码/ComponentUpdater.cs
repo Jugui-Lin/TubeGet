@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 
 namespace TubeGet
 {
-    internal sealed class ComponentUpdater
+    internal sealed partial class ComponentUpdater
     {
         internal sealed class Component
         {
@@ -40,6 +40,8 @@ namespace TubeGet
         {
             public string tag_name { get; set; }
             public Asset[] assets { get; set; }
+            public bool draft { get; set; }
+            public bool prerelease { get; set; }
         }
 
         internal sealed class Asset
@@ -49,11 +51,15 @@ namespace TubeGet
             public string digest { get; set; }
         }
 
+        internal const string BundledResVersion = "4.0.0-beta.8";
+        internal static readonly Component ResComponent = new Component("res-downloader", "视频号组件", "putyy/res-downloader",
+            "4.0.0", "res-downloader.exe");
         internal static readonly Component[] Components = {
             new Component("yt-dlp", "yt-dlp", "yt-dlp/yt-dlp", "2026.10.26", "yt-dlp.exe"),
             new Component("ffmpeg", "FFmpeg / FFprobe", "GyanD/codexffmpeg", "9.0.2", "ffmpeg.exe", "ffprobe.exe"),
             new Component("aria2", "aria2", "aria2/aria2", "1.37.0", "aria2c.exe"),
-            new Component("quickjs", "QuickJS-NG", "quickjs-ng/quickjs", "0.18.0", "qjs.exe")
+            new Component("quickjs", "QuickJS-NG", "quickjs-ng/quickjs", "0.18.0", "qjs.exe"),
+            ResComponent
         };
 
         private const long MaxAssetSize = 400L * 1024 * 1024;
@@ -89,10 +95,23 @@ namespace TubeGet
             return version;
         }
 
+        internal string InstalledDisplayVersion(Component component)
+        {
+            if (component != ResComponent) return InstalledVersion(component).ToString();
+            string version;
+            FindResInstall(out version);
+            return version;
+        }
+
         internal string Resolve(string relativePath)
         {
             var component = Components.FirstOrDefault(item => item.Key == Path.GetDirectoryName(relativePath));
             if (component == null || !component.Files.Contains(Path.GetFileName(relativePath))) return null;
+            if (component == ResComponent)
+            {
+                string tag;
+                return FindResInstall(out tag);
+            }
             Version version;
             string directory = FindInstalled(component, out version);
             return directory == null ? null : Path.Combine(directory, Path.GetFileName(relativePath));
@@ -106,6 +125,19 @@ namespace TubeGet
                 try
                 {
                     report(component, "正在检查…");
+                    if (component == ResComponent)
+                    {
+                        string currentTag = InstalledDisplayVersion(component);
+                        var next = FetchResRelease(proxy, currentTag);
+                        if (next == null) report(component, currentTag + " · 已是最新");
+                        else
+                        {
+                            report(component, currentTag + " → " + next.tag_name + " · 正在下载…");
+                            Install(component, next, proxy);
+                            report(component, InstalledDisplayVersion(component) + " · 下次打开组件生效");
+                        }
+                        continue;
+                    }
                     Release release = Fetch(component, proxy);
                     Version current = InstalledVersion(component);
                     Version latest = ParseVersion(release);
@@ -157,7 +189,7 @@ namespace TubeGet
 
         internal static Release Fetch(Component component, IWebProxy proxy)
         {
-            return FetchRelease(component.Repository, proxy);
+            return component == ResComponent ? FetchResRelease(proxy, BundledResVersion) : FetchRelease(component.Repository, proxy);
         }
 
         internal static Release FetchRelease(string repository, IWebProxy proxy)
@@ -185,6 +217,11 @@ namespace TubeGet
 
         internal void Install(Component component, Release release, IWebProxy proxy)
         {
+            if (component == ResComponent)
+            {
+                InstallRes(release, proxy);
+                return;
+            }
             Version version = ParseVersion(release);
             string pattern = component.AssetPattern(version);
             var asset = (release.assets ?? new Asset[0]).Where(item => item != null && Regex.IsMatch(item.name ?? "", pattern))

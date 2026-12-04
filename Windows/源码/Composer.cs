@@ -17,6 +17,8 @@ namespace TubeGet
         private readonly Panel downloadOptionsPanel = new Panel();
         private readonly Panel downloadQueueHost = new Panel();
         private const int AutoLink = 0, SingleLink = 1, CollectionLinks = 2, TextLinks = 3, Sidecars = 4;
+        private const int WeChatWorks = 5;
+        private const string DefaultEmptyResults = "解析后可在这里选择画质、字幕或列表条目";
         private readonly Panel composer = new Panel();
         private readonly BufferedTaskList choices = new BufferedTaskList();
         private readonly PictureBox preview = new PictureBox();
@@ -32,7 +34,7 @@ namespace TubeGet
         private readonly Label choiceStatus = new Label();
         private readonly Label emptyResults = new Label();
         private readonly Label resultCount = new Label();
-        private Button pasteComposerButton, clearListButton, copyLinkButton, reanalyzeButton;
+        private Button pasteComposerButton, clearListButton, copyLinkButton, reanalyzeButton, editionReferenceButton;
         private readonly Panel composerTableHeader = new Panel();
         private readonly CheckBox selectAllCheck = new ComposerSelectionBox();
         private readonly TextBox links = new TextBox();
@@ -93,6 +95,16 @@ namespace TubeGet
             importButton = ButtonOf("导入 TXT", 96, ImportLinkFile, null, "folder", ButtonStyle.Quiet);
             tools.Controls.Add(importButton);
             tools.Controls.Add(ButtonOf("登录选项", 100, EditComposerAccess, null, "settings", ButtonStyle.Quiet));
+            tools.Controls.Add(ButtonOf("微信视频号", 110, async () =>
+            {
+                var input = Urls(links.Text).Distinct().ToArray();
+                await AnalyzeWeChatInComposer(input.Length == 1 && Engine.IsWeChatChannelsShare(input[0]) ? input[0] : null);
+            },
+                "在工作台查看可下载的视频号作品", "queue", ButtonStyle.Quiet));
+            editionReferenceButton = ButtonOf("原片参照", 103, EditEditionReference,
+                "补充这条视频号作品的标题和画面，用于核对其他平台的版本", "search", ButtonStyle.Quiet);
+            editionReferenceButton.Visible = false;
+            tools.Controls.Add(editionReferenceButton);
 
             pasteComposerButton = ButtonOf("粘贴链接", 119, () => PasteComposerInput(ClipboardText()),
                 "粘贴链接并解析", "clipboard", ButtonStyle.Filled);
@@ -111,6 +123,7 @@ namespace TubeGet
             links.TextChanged += (s, e) =>
             {
                 clearComposerButton.Enabled = links.TextLength > 0;
+                editionReferenceButton.Visible = EditionReferenceShare() != null;
                 if (clearingComposerInput) return;
                 composerPassword = null;
                 if (analyzedUrl != null) choiceStatus.Text = "保留上次解析结果 · 点「解析」处理当前链接";
@@ -178,8 +191,13 @@ namespace TubeGet
             choiceStatus.TextAlign = ContentAlignment.MiddleLeft;
             addButton = ButtonOf("加入下载队列", 135, QueueComposer, null, "download", ButtonStyle.Filled);
             addButton.Dock = DockStyle.Right;
-            reanalyzeButton = ButtonOf("重新解析", 83, () =>
+            reanalyzeButton = ButtonOf("重新解析", 83, async () =>
             {
+                if (resultMode == WeChatWorks && links.TextLength == 0)
+                {
+                    await AnalyzeWeChatInComposer(weChatResultShare);
+                    return;
+                }
                 string retryInput = clearedComposerInput;
                 bool importedList = resultMode == TextLinks && composerMode == AutoLink;
                 CancelComposerAnalysis();
@@ -282,7 +300,7 @@ namespace TubeGet
             emptyResults.BackColor = Material.Container;
             emptyResults.ForeColor = Material.Muted;
             emptyResults.TextAlign = ContentAlignment.MiddleCenter;
-            emptyResults.Text = "解析后可在这里选择画质、字幕或列表条目";
+            emptyResults.Text = DefaultEmptyResults;
             left.Controls.Add(choices);
             left.Controls.Add(emptyResults);
             left.Controls.Add(bottomContent);
@@ -475,10 +493,10 @@ namespace TubeGet
             var spacing = mode == SingleLink || mode == CollectionLinks ? formatRows : compactRows;
             if (choices.SmallImageList != spacing) choices.SmallImageList = spacing;
             SetComposerRowHeight(qualityPicker.Parent, batch ? 33 : 0);
-            SetComposerRowHeight(audioPicker.Parent, !batch && mode != Sidecars ? 33 : 0);
+            SetComposerRowHeight(audioPicker.Parent, !batch && mode != Sidecars && mode != WeChatWorks ? 33 : 0);
             coverPicker.Text = mode == Sidecars ? "保存封面" : "同时保存封面";
-            choices.Columns[0].Text = mode == Sidecars ? "字幕语言" : batch ? "标题" : "画质";
-            choices.Columns[1].Text = mode == Sidecars ? "字幕类型" : batch ? "来源" : "编码";
+            choices.Columns[0].Text = mode == WeChatWorks ? "作品" : mode == Sidecars ? "字幕语言" : batch ? "标题" : "画质";
+            choices.Columns[1].Text = mode == Sidecars ? "字幕类型" : batch || mode == WeChatWorks ? "来源" : "编码";
             choices.Columns[2].Text = batch ? "时长" : mode == Sidecars ? "" : "大小";
         }
 
@@ -521,6 +539,7 @@ namespace TubeGet
             var pending = analysis;
             if (pending == null) return;
             analysis = null;
+            if (resultMode == WeChatWorks && !emptyResults.IsDisposed) emptyResults.Text = "已停止匹配视频号作品";
             if (!Disposing && !analyzeComposerButton.IsDisposed) SetAnalysisButtonState(false);
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -546,6 +565,8 @@ namespace TubeGet
                     // Hide the native list before changing its rows and checkbox style.
                     choices.Hide();
                     clearedComposerInput = null;
+                    weChatResultShare = null;
+                    emptyResults.Text = DefaultEmptyResults;
                     resultPassword = null;
                     analyzedUrl = collectionDirectoryName = collectionCoverUrl = null;
                     formatSizeColumnWidth = 0;
@@ -603,19 +624,22 @@ namespace TubeGet
             choices.Visible = hasRows;
             if (hasRows) ResizeComposerColumns();
             composerTableHeader.Visible = hasRows;
-            clearListButton.Enabled = analysis != null || analyzedUrl != null || choices.Items.Count > 0;
+            bool weChat = resultMode == WeChatWorks;
+            editionReferenceButton.Visible = EditionReferenceShare() != null;
+            clearListButton.Enabled = weChat || analysis != null || analyzedUrl != null || hasRows;
             bool batch = resultMode == CollectionLinks || resultMode == TextLinks;
             int selected = batch ? choices.CheckedItems.Count : choices.SelectedItems.Count;
             selectAllCheck.CheckState = selected == 0 ? CheckState.Unchecked :
                 selected == choices.Items.Count ? CheckState.Checked : CheckState.Indeterminate;
             bool sidecars = resultMode == Sidecars;
-            bool hasDetails = resultMode != TextLinks && analyzedUrl != null;
-            mediaDetails.Visible = preview.Visible = copyLinkButton.Visible = reanalyzeButton.Visible = hasDetails;
-            resultTitle.Text = resultMode == SingleLink && hasDetails ? "选择画质" : "解析结果";
+            bool hasDetails = !weChat && resultMode != TextLinks && analyzedUrl != null;
+            mediaDetails.Visible = preview.Visible = copyLinkButton.Visible = hasDetails;
+            reanalyzeButton.Visible = hasDetails || (weChat && analysis == null);
+            resultTitle.Text = weChat ? "视频号作品" : resultMode == SingleLink && hasDetails ? "选择画质" : "解析结果";
             var entry = selected == 0 || batch ? null : choices.SelectedItems[0].Tag as Entry;
             audioPicker.Enabled = entry != null && entry.NeedsAudio && audioIds.Length > 1;
-            addButton.Enabled = analyzedUrl != null && (sidecars ? coverPicker.Checked || subtitlePicker.SelectedIndex > 0 : selected > 0);
-            resultCount.Text = batch && choices.Items.Count > 0 ? choices.Items.Count + " 项" : "";
+            addButton.Enabled = weChat ? selected == 1 : analyzedUrl != null && (sidecars ? coverPicker.Checked || subtitlePicker.SelectedIndex > 0 : selected > 0);
+            resultCount.Text = (batch || weChat) && hasRows ? choices.Items.Count + " 项" : "";
             if (analyzedUrl != null && batch) choiceStatus.Text = choices.Items.Count == 0 ? "没有可用的视频条目" :
                 "已选择 " + selected + " / " + choices.Items.Count + " 项" +
                 (collectionDirectoryName == null ? "" : "  ·  " + collectionDirectoryName);

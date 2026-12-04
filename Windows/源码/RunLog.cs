@@ -40,7 +40,8 @@ namespace TubeGet
                 if (runLog.Count >= 200) runLog.Dequeue();
                 string source = "";
                 Uri uri;
-                if (task != null && !task.Local && Uri.TryCreate(task.Source, UriKind.Absolute, out uri)) source = uri.Host + " · ";
+                if (task != null && IsWeChatTask(task)) source = "微信视频号 · ";
+                else if (task != null && !task.Local && Uri.TryCreate(task.Source, UriKind.Absolute, out uri)) source = uri.Host + " · ";
                 runLog.Enqueue(new RunLogEntry {
                     TaskId = task == null ? null : task.Id,
                     Text = DateTime.Now.ToString("HH:mm:ss") + "  " + source + message
@@ -67,6 +68,8 @@ namespace TubeGet
                 error = error.InnerException;
 
             string detail = error.Message;
+            if (Engine.IsWeChatChannelsShare(source))
+                return "在下载工作台点「微信视频号」查看可下载作品。选择对应作品后点「加入下载队列」。";
             if (Regex.IsMatch(detail, @"\bDRM\b", RegexOptions.IgnoreCase))
                 return "此媒体受 DRM 保护。请使用平台提供的官方下载入口，或选择可公开下载的版本。";
             if (Regex.IsMatch(detail, @"视频密码|video.password|password.protected|wrong password", RegexOptions.IgnoreCase))
@@ -110,6 +113,12 @@ namespace TubeGet
         internal static string TaskFailureAdvice(MediaTask task, Exception error)
         {
             string detail = error.Message;
+            if (IsWeChatTask(task))
+            {
+                if (error is System.IO.InvalidDataException && String.IsNullOrEmpty(task.ResTaskId))
+                    return "在工作台点「微信视频号」核对作品，确认后右键原任务点「开始 / 重试」。";
+                return "可在「设置 → 组件 → 视频号组件设置」检查服务状态和保存目录。连接恢复后，右键原任务点「开始 / 重试」。";
+            }
             if (error is UnauthorizedAccessException || Regex.IsMatch(detail, "access is denied|permission denied|拒绝访问", RegexOptions.IgnoreCase))
                 return "检查输出目录的写入权限，或选择另一个目录后重试。";
             if (Regex.IsMatch(detail, "no space left|disk full|not enough space|磁盘空间", RegexOptions.IgnoreCase))

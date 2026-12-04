@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$ProgramDirectory,
     [Parameter(Mandatory = $true)][string]$Compiler,
     [string]$OutputDirectory = '.',
@@ -19,6 +19,7 @@ foreach ($component in @('yt-dlp/yt-dlp.exe','ffmpeg/ffmpeg.exe','ffmpeg/ffprobe
         throw "Missing component: $component"
     }
 }
+& (Join-Path $PSScriptRoot '打包/prepare-res-downloader.ps1') -ProgramDirectory $program
 
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $output -Force | Out-Null

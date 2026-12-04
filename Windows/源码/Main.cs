@@ -159,6 +159,7 @@ namespace TubeGet
             FormClosing += ClosingWindow;
             Disposed += (s, e) =>
             {
+                StopWatchingWeChatLinks();
                 timer.Dispose();
                 var trayMenu = tray.ContextMenuStrip;
                 tray.Dispose();
@@ -714,25 +715,48 @@ namespace TubeGet
 
         private void ShowAbout()
         {
-            using (var dialog = Dialog("关于 TubeGet", 460, 300, new FirstPaintWindow()))
+            using (var dialog = Dialog("关于 TubeGet", 510, 330, new FirstPaintWindow()))
             {
                 string info = "TubeGet " + ReleaseInfo.Version + Environment.NewLine +
                     "Windows " + (Environment.Is64BitOperatingSystem ? "x64" : "x86") + Environment.NewLine + Environment.NewLine +
                     String.Join(Environment.NewLine, ComponentUpdater.Components.Select(component =>
-                        component.Name + " " + Engine.ComponentUpdates.InstalledVersion(component)));
+                        component.Name + " " + Engine.ComponentUpdates.InstalledDisplayVersion(component)));
                 var details = new TextBox {
                     Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None,
                     BackColor = Material.Card, ForeColor = Material.Ink, Text = info, AccessibleName = "TubeGet 版本与组件"
                 };
                 var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16), BackColor = Material.Card };
                 host.Controls.Add(details);
+                var links = new FlowLayoutPanel {
+                    Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 6, 0, 0),
+                    BackColor = Material.Card, AccessibleName = "项目链接"
+                };
+                links.Controls.Add(AboutLink("GitHub 仓库", AppUpdater.RepositoryUrl));
+                links.Controls.Add(AboutLink("版本发布", AppUpdater.RepositoryUrl + "/releases"));
+                links.Controls.Add(AboutLink("问题反馈", AppUpdater.RepositoryUrl + "/issues"));
+                links.Controls.Add(AboutLink("视频号组件源码", "https://github.com/putyy/res-downloader"));
+                host.Controls.Add(links);
                 var footer = Footer();
-                footer.Controls.Add(CloseButton(dialog));
+                var close = CloseButton(dialog);
+                close.Text = "关闭";
+                footer.Controls.Add(close);
                 footer.Controls.Add(ButtonOf("复制版本信息", 112, () => Copy(info)));
                 dialog.Controls.Add(host);
                 dialog.Controls.Add(footer);
                 ShowAppDialog(dialog, this);
             }
+        }
+
+        private LinkLabel AboutLink(string text, string address)
+        {
+            var link = new LinkLabel {
+                Text = text, AutoSize = true, Margin = new Padding(0, 3, 18, 0), TabStop = true,
+                LinkColor = Material.Primary, ActiveLinkColor = Material.Ink, VisitedLinkColor = Material.Primary,
+                AccessibleDescription = address
+            };
+            link.Links.Add(0, text.Length, address);
+            link.LinkClicked += (s, e) => ShellOpen((string)e.Link.LinkData);
+            return link;
         }
 
         private void SetPage(int index, bool reloadActions = false)
@@ -785,6 +809,7 @@ namespace TubeGet
             {
                 lastClipboard = ClipboardText();
                 options.Watch = !options.Watch;
+                if (!options.Watch) StopWatchingWeChatLinks();
                 SaveOptions();
             });
             watch.Checked = options.Watch;
@@ -857,6 +882,9 @@ namespace TubeGet
             for (int c = 0; c < cells.Length; c++)
                 if (row.SubItems[c].Text != cells[c]) row.SubItems[c].Text = cells[c];
             string tooltip = file == null ? job.Detail ?? job.File ?? job.Source : file.Path;
+            if (ResDownloader.ShareAddress(job.OriginalWeChatShare) != null)
+                tooltip += Environment.NewLine + "微信原链接：" + job.OriginalWeChatShare +
+                    Environment.NewLine + "同版下载来源：" + job.Source;
             if (row.ToolTipText != tooltip) row.ToolTipText = tooltip;
             if (page == DownloadPage && job.Speed > 0 && list.IsHandleCreated) list.Invalidate(row.Bounds);
         }

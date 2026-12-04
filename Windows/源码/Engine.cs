@@ -95,6 +95,12 @@ namespace TubeGet
     {
         public string Id { get; set; }
         public string Source { get; set; }
+        public string ResResourceId { get; set; }
+        public string OriginalWeChatShare { get; set; }
+        public bool HasComponentShare { get; set; }
+        public string ResTaskId { get; set; }
+        public long ResSubmittedAt { get; set; }
+        internal bool RetryUnconfirmedSubmission;
         public string Title { get; set; }
         public string Kind { get; set; }
         public string State { get; set; }
@@ -331,6 +337,24 @@ namespace TubeGet
             return Uri.TryCreate(source, UriKind.Absolute, out url) && CookieSessions.Site(url) == "xinpianchang.com";
         }
 
+        internal static bool IsWeChatChannelsShare(string source)
+        {
+            Uri url;
+            if (!Uri.TryCreate(source, UriKind.Absolute, out url) || !CookieSessions.IsWeb(url)) return false;
+            string host = url.IdnHost.TrimEnd('.');
+            string path = url.AbsolutePath.TrimEnd('/');
+            if (host.Equals("weixin.qq.com", StringComparison.OrdinalIgnoreCase))
+                return path.StartsWith("/sph/", StringComparison.Ordinal);
+            return host.Equals("channels.weixin.qq.com", StringComparison.OrdinalIgnoreCase) &&
+                path == "/finder-preview/pages/sph";
+        }
+
+        private static void EnsureSupportedSource(string source)
+        {
+            if (IsWeChatChannelsShare(source))
+                throw new MediaAccessException("TubeGet 当前无法直接解析微信视频号分享链接。");
+        }
+
         internal static string ConstrainFormatDimensions(string format, int width, int height)
         {
             if (width > 0) format += "[width=" + width.ToString(Invariant) + "]";
@@ -389,6 +413,8 @@ namespace TubeGet
         internal static async Task<Dictionary<string, object>> Inspect(Options o, string url, bool list, CancellationToken token,
             string password = null, bool firstEntryOnly = false, Action<string> diagnostics = null)
         {
+            token.ThrowIfCancellationRequested();
+            EnsureSupportedSource(url);
             var args = WebArgs(o, url, password);
             args.AddRange(new[] { "--skip-download", "-J" });
             if (list) args.AddRange(new[] { "--flat-playlist", "--yes-playlist" });
@@ -474,6 +500,8 @@ namespace TubeGet
         internal static async Task<string[]> Download(Options o, MediaTask job, CancellationToken token,
             Action<double, double, string> progress, Action<string> title, string password = null, Action<string> diagnostics = null)
         {
+            token.ThrowIfCancellationRequested();
+            EnsureSupportedSource(job.Source);
             string folder = job.Folder;
             if (job.Playlist)
             {

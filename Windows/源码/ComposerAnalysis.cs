@@ -32,6 +32,11 @@ namespace TubeGet
             if (mode == AutoLink && (urls.Length > 1 || importedList)) mode = TextLinks;
             if (mode != TextLinks && urls.Length > 1)
             { choiceStatus.Text = "此模式只处理一个链接，多条链接可使用「自动识别」"; return; }
+            if (urls.Length == 1 && (mode == AutoLink || mode == SingleLink) && Engine.IsWeChatChannelsShare(urls[0]))
+            {
+                await AnalyzeWeChatInComposer(urls[0]);
+                return;
+            }
             ResetComposerResult();
             if (links.TextLength == 0) clearedComposerInput = input;
             if (mode == TextLinks)
@@ -130,7 +135,7 @@ namespace TubeGet
             {
                 if (!IsDisposed && generation == analysisGeneration && !request.IsCancellationRequested)
                 {
-                    ResetComposerResult("解析失败");
+                    ResetComposerResult(Engine.IsWeChatChannelsShare(urls[0]) ? "请从「微信视频号」选择作品" : "解析失败");
                     if (links.TextLength == 0) clearedComposerInput = input;
                     RecordAnalysisFailure(ex, urls[0], password);
                     reanalyzeButton.Visible = true;
@@ -362,6 +367,15 @@ namespace TubeGet
 
         private void QueueComposer()
         {
+            if (resultMode == WeChatWorks)
+            {
+                if (choices.SelectedItems.Count == 1)
+                {
+                    var resource = (ResResource)choices.SelectedItems[0].Tag;
+                    ReportQueued(QueueWeChatResource(resource));
+                }
+                return;
+            }
             if (analyzedUrl == null) return;
             try
             {

@@ -12,6 +12,7 @@ namespace TubeGet
     internal sealed class AppUpdater
     {
         private const string Repository = "Jugui-Lin/TubeGet";
+        internal const string RepositoryUrl = "https://github.com/" + Repository;
         private const long MaxSize = 400L * 1024 * 1024;
         private readonly string tag;
         private readonly ComponentUpdater.Asset asset;
@@ -78,7 +79,7 @@ namespace TubeGet
             string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                var uri = new Uri("https://github.com/" + Repository + "/releases/download/" + tag + "/" + asset.name);
+                var uri = new Uri(RepositoryUrl + "/releases/download/" + tag + "/" + asset.name);
                 using (var response = ComponentUpdater.Request(uri, proxy, false))
                 using (var input = response.GetResponseStream())
                 using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))

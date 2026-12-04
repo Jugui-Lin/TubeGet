@@ -14,6 +14,9 @@ namespace TubeGet
         private bool scheduling;
         private readonly HashSet<MediaTask> resumeAfterPause = new HashSet<MediaTask>();
         private readonly Dictionary<string, string> videoPasswords = new Dictionary<string, string>();
+        private readonly HashSet<string> watchedWeChatLinks = new HashSet<string>(StringComparer.Ordinal);
+        private CancellationTokenSource clipboardCatalogRead;
+        private DateTime nextClipboardCatalogRead;
 
         private static string ClipboardText()
         {
@@ -35,14 +38,14 @@ namespace TubeGet
         {
             string[] urls = Urls(ClipboardText()).Distinct().ToArray();
             if (urls.Length == 0) UrlDialog("", kind, false);
-            else if (advanced && kind == "视频")
+            else if (kind == "视频" && (advanced || (urls.Length == 1 && ResDownloader.ShareAddress(urls[0]) != null)))
             { OpenComposer(AutoLink, String.Join(Environment.NewLine, urls)); AnalyzeComposer(); }
             else AddUrls(String.Join("\n", urls), kind, options.Playlist, null, 0);
         }
 
         private int AddUrls(string input, string kind, bool playlist, string exact, int start, bool duplicate = false,
             DownloadPlan plan = null, string folder = null, string password = null, IDictionary<string, string> titles = null,
-            string playlistDirectoryName = null, string collectionCoverUrl = null)
+            string playlistDirectoryName = null, string collectionCoverUrl = null, bool showQueue = true)
         {
             int added = 0;
             string planKey = Engine.Json().Serialize(plan);
@@ -66,12 +69,14 @@ namespace TubeGet
             }
             if (added == 0)
             {
+                if (!showQueue) return 0;
                 string feedback = "没有新增任务。请检查链接是否有效或已存在。";
                 if (page == DownloadPage) choiceStatus.Text = feedback;
                 else status.Text = feedback;
                 return 0;
             }
-            SetPage(DownloadPage); Changed(); Schedule();
+            if (showQueue) SetPage(DownloadPage);
+            Changed(); Schedule();
             return added;
         }
 
@@ -137,6 +142,7 @@ namespace TubeGet
                     if (IsPausing(j)) resumeAfterPause.Add(j);
                     continue;
                 }
+                if (IsWeChatTask(j) && j.ResSubmittedAt > 0) j.RetryUnconfirmedSubmission = true;
                 j.State = "等待中"; j.Detail = null;
             }
             Changed(); Schedule();
@@ -207,7 +213,8 @@ namespace TubeGet
                     if (detail != Engine.RefreshingDownloadDetail) j.Percent = percent;
                     j.Speed = speed; j.Detail = detail;
                 });
-                string[] files = j.Local
+                string[] files = IsWeChatTask(j) ? await DownloadOriginalOrEdition(j, snapshot, cts.Token, update) :
+                    !String.IsNullOrEmpty(j.OriginalWeChatShare) ? await DownloadVerifiedEdition(j, snapshot, cts.Token, update) : j.Local
                     ? await Engine.ConvertMedia(j, cts.Token, update)
                     : await Engine.Download(snapshot, j, cts.Token, update, title => Post(() =>
                     {
@@ -264,12 +271,86 @@ namespace TubeGet
                 if (value != lastClipboard)
                 {
                     lastClipboard = value;
-                    if (Urls(value).Any()) AddUrls(value, "视频", options.Playlist, null, 0);
+                    HandleWatchedLinks(value);
                 }
+                if (watchedWeChatLinks.Count > 0 && clipboardCatalogRead == null && DateTime.UtcNow >= nextClipboardCatalogRead)
+                    MatchWatchedWeChatLinks();
             }
+            else if (watchedWeChatLinks.Count > 0) StopWatchingWeChatLinks();
             if (active.Count > 0) RefreshTasks();
             UpdateTray();
             if (dirty) Persist();
+        }
+
+        private void HandleWatchedLinks(string value)
+        {
+            var other = new List<string>();
+            bool added = false;
+            bool needsShareLink = false;
+            foreach (string url in Urls(value))
+            {
+                string share = ResDownloader.ShareAddress(url);
+                if (share != null)
+                {
+                    if (!HasQueuedWeChatShare(share)) added |= watchedWeChatLinks.Add(share);
+                }
+                else if (Engine.IsWeChatChannelsShare(url)) needsShareLink = true;
+                else other.Add(url);
+            }
+            if (other.Count > 0) AddUrls(String.Join(Environment.NewLine, other), "视频", options.Playlist, null, 0, showQueue: false);
+            if (needsShareLink) RecordRunLog("剪贴板视频号匹配 · 请复制微信内「分享」提供的作品短链接。");
+            if (added) nextClipboardCatalogRead = DateTime.MinValue;
+        }
+
+        private bool HasQueuedWeChatShare(string share)
+        {
+            return jobs.Any(j => IsWeChatTask(j) && SameWeChatWork(j.Source, share)) || AlreadyHaveEdition(share);
+        }
+
+        private async void MatchWatchedWeChatLinks()
+        {
+            var read = new CancellationTokenSource();
+            clipboardCatalogRead = read;
+            try
+            {
+                var catalog = await ResDownloader.ReadCatalogAsync(ResDownloader.BundledExecutable(), read.Token);
+                if (read.IsCancellationRequested || !options.Watch || IsDisposed || quitting) return;
+                foreach (string share in watchedWeChatLinks.ToArray())
+                {
+                    if (HasQueuedWeChatShare(share))
+                    {
+                        watchedWeChatLinks.Remove(share);
+                        continue;
+                    }
+                    var matches = ExactWeChatMatches(share, catalog.Items);
+                    if (matches.Count != 1) continue;
+                    if (QueueWeChatResource(matches[0], false) > 0)
+                        RecordRunLog("剪贴板视频号作品已匹配并加入队列");
+                    watchedWeChatLinks.Remove(share);
+                }
+                if (watchedWeChatLinks.Count > 0 && nextClipboardCatalogRead == DateTime.MinValue)
+                    RecordRunLog("剪贴板视频号匹配 · 暂无唯一匹配的作品，将继续等待。可在下载工作台粘贴链接查看候选作品。");
+                nextClipboardCatalogRead = DateTime.UtcNow.AddSeconds(12);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (read.IsCancellationRequested || IsDisposed || quitting) return;
+                if (nextClipboardCatalogRead == DateTime.MinValue)
+                    RecordRunLog("剪贴板视频号匹配 · " + ex.Message + " 将自动重试。");
+                nextClipboardCatalogRead = DateTime.UtcNow.AddSeconds(30);
+            }
+            finally
+            {
+                clipboardCatalogRead = null;
+                read.Dispose();
+            }
+        }
+
+        private void StopWatchingWeChatLinks()
+        {
+            watchedWeChatLinks.Clear();
+            if (clipboardCatalogRead != null) clipboardCatalogRead.Cancel();
         }
 
         private void Changed() { dirty = true; RefreshTasks(); }
@@ -377,8 +458,11 @@ namespace TubeGet
                 {
                     items.Add(Item("加入转换列表", () => AddLocal(selection.SelectMany(x => x.Files ?? new[] { x.File }), null, false)));
                     items.Add(Item("重命名", () => RenameJob(j)));
-                    items.Add(Item("获取字幕", () => UrlDialog(j.Source, "字幕", false)));
-                    items.Add(Item("获取封面", () => AddUrls(j.Source, "封面", j.Playlist, null, 0)));
+                    if (!IsWeChatTask(j))
+                    {
+                        items.Add(Item("获取字幕", () => UrlDialog(j.Source, "字幕", false)));
+                        items.Add(Item("获取封面", () => AddUrls(j.Source, "封面", j.Playlist, null, 0)));
+                    }
                 }
                 if (j.Local || j.Kind == "视频") items.Add(Item("水印擦除", () => Watermark(j)));
             }
@@ -386,11 +470,14 @@ namespace TubeGet
                 items.Add(Item("添加或移除字幕", () => SetSubtitle(j)));
             if (!j.Local)
             {
-                items.Add(Item("复制 URL", () => Copy(j.Source)));
+                bool hasPage = !IsWeChatTask(j) || Engine.IsWeChatChannelsShare(j.Source);
+                if (hasPage) items.Add(Item("复制 URL", () => Copy(j.Source)));
                 items.Add(Item("复制标题", () => Copy(j.Title ?? j.Source)));
-                if (j.State == "已完成") items.Add(Item("重新下载", () => AddUrls(j.Source, j.Kind, j.Playlist, j.SelectedFormat, 0, true, j.DownloadOptions, j.Folder, playlistDirectoryName: j.PlaylistDirectoryName,
+                if (j.State == "已完成" && !IsWeChatTask(j)) items.Add(Item("重新下载", () => AddUrls(j.Source, j.Kind, j.Playlist, j.SelectedFormat, 0, true, j.DownloadOptions, j.Folder, playlistDirectoryName: j.PlaylistDirectoryName,
                     collectionCoverUrl: j.CollectionCoverUrl)));
-                items.Add(Item("来源页面", () => ShellOpen(j.Source)));
+                if (hasPage) items.Add(Item("来源页面", () => ShellOpen(j.Source)));
+                if (ResDownloader.ShareAddress(j.OriginalWeChatShare) != null)
+                    items.Add(Item("复制微信原链接", () => Copy(j.OriginalWeChatShare)));
             }
             items.Add(new ToolStripSeparator());
             items.Add(Item("删除任务", () => DeleteJobs(selection)));
@@ -471,7 +558,26 @@ namespace TubeGet
                     int invalid = 0, duplicates = 0;
                     foreach (var old in imported)
                     {
+                        if (old != null && IsWeChatTask(old))
+                        {
+                            if (!ResDownloader.IsValidId(old.ResResourceId) || old.Kind != "视频" ||
+                                (old.Source != WeChatResourceSource(old.ResResourceId) && !Engine.IsWeChatChannelsShare(old.Source)))
+                                invalid++;
+                            else if (jobs.Concat(accepted).Any(j => j.ResResourceId == old.ResResourceId))
+                                duplicates++;
+                            else
+                                accepted.Add(new MediaTask { Source = old.Source, Title = old.Title, Kind = "视频",
+                                    ResResourceId = old.ResResourceId, State = "已暂停" });
+                            continue;
+                        }
                         if (old == null || !(old.Local ? File.Exists(old.Source) : Urls(old.Source).Contains(old.Source)))
+                        {
+                            invalid++;
+                            continue;
+                        }
+                        string original = ResDownloader.ShareAddress(old.OriginalWeChatShare);
+                        if (!String.IsNullOrEmpty(old.OriginalWeChatShare) && (original == null || old.Kind != "视频" ||
+                            old.Playlist || PublicVideoSearch.CanonicalVideoUrl(old.Source) != old.Source))
                         {
                             invalid++;
                             continue;
@@ -483,7 +589,7 @@ namespace TubeGet
                             continue;
                         }
                         accepted.Add(new MediaTask {
-                            Source = old.Source, Title = old.Title,
+                            Source = old.Source, Title = old.Title, OriginalWeChatShare = original,
                             Kind = kind,
                             Playlist = old.Playlist, Folder = old.Local ? options.Converted : options.Downloads,
                             Format = ConversionFormats.Contains(old.Format) ? old.Format : "mp4",

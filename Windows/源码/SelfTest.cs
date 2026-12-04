@@ -25,6 +25,42 @@ namespace TubeGet
                 {
                     Directory.CreateDirectory(root);
                     Engine.UseTestData(Path.Combine(root, "data"));
+                    const string channelsShare = "https://weixin.qq.com/sph/TestWorkABC";
+                    if (!Engine.IsWeChatChannelsShare(channelsShare) ||
+                        !Engine.IsWeChatChannelsShare("https://channels.weixin.qq.com/finder-preview/pages/sph?sample=1") ||
+                        Engine.IsWeChatChannelsShare("https://mp.weixin.qq.com/s/article") ||
+                        Engine.IsWeChatChannelsShare("https://weixin.qq.com.example.test/sph/example"))
+                        throw new Exception("微信视频号分享链接识别有误。");
+                    try
+                    {
+                        await Engine.Inspect(o, channelsShare, false, timeout.Token);
+                        throw new Exception("微信视频号分享链接缺少明确的解析提示。");
+                    }
+                    catch (MediaAccessException error)
+                    {
+                        if (!error.Message.Contains("微信视频号分享链接")) throw;
+                    }
+                    results.Add("PASS: WeChat Channels share URL and landing-page detection");
+                    if (!MainForm.SameWeChatWork(channelsShare, channelsShare + "?from=share") ||
+                        MainForm.SameWeChatWork(channelsShare, channelsShare.ToLowerInvariant()) ||
+                        MainForm.SameWeChatWork(channelsShare, "https://weixin.qq.com/sph/other") ||
+                        MainForm.SameWeChatWork(channelsShare, null) ||
+                        MainForm.SameWeChatWork("https://channels.weixin.qq.com/finder-preview/pages/sph?id=1",
+                            "https://channels.weixin.qq.com/finder-preview/pages/sph?id=2"))
+                        throw new Exception("视频号作品匹配错误。");
+                    results.Add("PASS: exact WeChat share matching, unrelated and unknown sources excluded");
+                    var nextBeta = new ComponentUpdater.Release {
+                        tag_name = "v4.0.0-beta.10", prerelease = true,
+                        assets = new[] { new ComponentUpdater.Asset {
+                            name = "res-downloader_4.0.0-beta.10_win_amd64.exe", size = 100,
+                            digest = "sha256:" + new string('a', 64)
+                        } }
+                    };
+                    var candidates = new[] { nextBeta };
+                    if (ComponentUpdater.SelectResRelease(candidates, "4.0.0-beta.9") != nextBeta ||
+                        ComponentUpdater.SelectResRelease(candidates, "4.0.0") != null)
+                        throw new Exception("视频号组件预发布版本选择错误。");
+                    results.Add("PASS: numeric beta updates and stable channel selection");
                     if (Engine.NormalizeBilibiliSpace("https://space.bilibili.com/3985676/dynamic?spm_id_from=333") !=
                         "https://space.bilibili.com/3985676/video?spm_id_from=333" ||
                         Engine.NormalizeBilibiliSpace("https://space.bilibili.com/3985676/lists/22") != "https://space.bilibili.com/3985676/lists/22")
@@ -56,6 +92,17 @@ namespace TubeGet
                     await Engine.Capture(Engine.FFmpeg(), new[] { "-v", "error", "-y", "-f", "lavfi", "-i",
                         "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", video }, timeout.Token);
+                    if (await MainForm.VerifyWeChatVideo(video) != video)
+                        throw new Exception("视频号文件解码校验返回了意外路径。");
+                    string invalidVideo = Path.Combine(root, "invalid.mp4");
+                    File.WriteAllBytes(invalidVideo, new byte[1024]);
+                    try
+                    {
+                        await MainForm.VerifyWeChatVideo(invalidVideo);
+                        throw new Exception("无效的视频号文件被判为下载成功。");
+                    }
+                    catch (InvalidDataException) { }
+                    results.Add("PASS: completed video must decode; invalid MP4 is rejected");
                     using (var cover = await MainForm.ReadCompletedCover(video, "视频"))
                     {
                         if (cover == null || cover.Width != 320 || cover.Height != 180)

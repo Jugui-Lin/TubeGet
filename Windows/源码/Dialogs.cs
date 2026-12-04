@@ -265,7 +265,9 @@ namespace TubeGet
                     options = next;
                     ApplyTheme();
                     conversionFormat = defaultConvert.Text; streamCopy = copyStreams.Checked;
-                    lastClipboard = ClipboardText(); UpdateTray();
+                    lastClipboard = ClipboardText();
+                    if (!options.Watch) StopWatchingWeChatLinks();
+                    UpdateTray();
                     dlg.DialogResult = DialogResult.OK;
                     SetPage(page, true); Schedule();
                 }
